@@ -1,15 +1,28 @@
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
+function formatPartsToJstIsoWithOffset(date: Date): string {
+  const jst = new Date(date.getTime() + JST_OFFSET_MS);
+  const yyyy = jst.getUTCFullYear();
+  const mm = String(jst.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(jst.getUTCDate()).padStart(2, '0');
+  const hh = String(jst.getUTCHours()).padStart(2, '0');
+  const min = String(jst.getUTCMinutes()).padStart(2, '0');
+  const ss = String(jst.getUTCSeconds()).padStart(2, '0');
+  const ms = String(jst.getUTCMilliseconds()).padStart(3, '0');
+  return `${yyyy}-${mm}-${dd}T${hh}:${min}:${ss}.${ms}+09:00`;
+}
+
 export function getNowJstIso(): string {
-  const jstDate = new Date(Date.now() + JST_OFFSET_MS);
-  return jstDate.toISOString();
+  return formatPartsToJstIsoWithOffset(new Date());
 }
 
 export function toJstDate(value: string): Date | null {
   if (!value) {
     return null;
   }
-  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  const trimmed = value.trim();
+
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
   if (dateOnlyMatch) {
     const year = Number(dateOnlyMatch[1]);
     const month = Number(dateOnlyMatch[2]) - 1;
@@ -17,8 +30,9 @@ export function toJstDate(value: string): Date | null {
     return new Date(Date.UTC(year, month, day, 0, 0, 0));
   }
 
+  // タイムゾーン指定なしのローカル日時文字列（YYYY-MM-DDTHH:mm[:ss]）はJSTとして扱う
   const localDatetimeMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(
-    value.trim()
+    trimmed
   );
   if (localDatetimeMatch) {
     const year = Number(localDatetimeMatch[1]);
@@ -30,7 +44,8 @@ export function toJstDate(value: string): Date | null {
     return new Date(Date.UTC(year, month, day, hour, minute, second));
   }
 
-  const parsed = new Date(value);
+  // 'Z' や '+09:00' などのタイムゾーン指定付き文字列は一度UTC/エポックへ解決してからJST(+9h)へ変換
+  const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) {
     return null;
   }
@@ -159,5 +174,5 @@ export function getJstBirthdayMonthDay(birthday: string): string {
 }
 
 export function getTodayJstDateKey(): string {
-  return getJstDateKey(new Date().toISOString());
+  return getNowJstIso().slice(0, 10);
 }

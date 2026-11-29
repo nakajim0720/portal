@@ -173,9 +173,10 @@ export function TaskDetailModal({
       setIsEditing(false);
       return;
     }
-    setIsEditing(false);
-    syncFromItem(item);
-  }, [item?.id, currentEmail]);
+    if (!isEditing) {
+      syncFromItem(item);
+    }
+  }, [item, currentEmail, isEditing]);
 
   if (!item) {
     return null;
@@ -257,10 +258,22 @@ export function TaskDetailModal({
     setIsSaving(true);
     setErrorMsg('');
     try {
+      const normalizedStart = dueDate
+        ? isAllDay
+          ? toDateInputValue(dueDate)
+          : toDatetimeLocalValue(dueDate)
+        : '';
+      const normalizedEnd =
+        normalizedStart && endDate
+          ? isAllDay
+            ? toDateInputValue(endDate)
+            : toDatetimeLocalValue(endDate)
+          : '';
+
       await onUpdateItem(item.id, {
         title: trimmedTitle,
-        dueDate,
-        endDate: dueDate ? endDate : '',
+        dueDate: normalizedStart,
+        endDate: normalizedEnd,
         isAllDay,
         category,
         assignee,
@@ -268,8 +281,8 @@ export function TaskDetailModal({
       });
 
       if (notifyLine) {
-        const scheduleText = dueDate
-          ? `\n日時: ${formatScheduleRangeJst(dueDate, endDate, isAllDay)}`
+        const scheduleText = normalizedStart
+          ? `\n日時: ${formatScheduleRangeJst(normalizedStart, normalizedEnd, isAllDay)}`
           : '\n日時: 未設定';
         const assigneeText = formatAssigneeLabel(assignee, item.createdBy, usersMap, currentEmail);
         void sendLineNotification({
@@ -285,7 +298,7 @@ export function TaskDetailModal({
       setIsEditing(false);
     } catch (err) {
       console.error(err);
-      setErrorMsg('更新に失敗しました。通信状況をご確認ください。');
+      setErrorMsg('更新に失敗しました。通信状況やアクセス権限をご確認ください。');
     } finally {
       setIsSaving(false);
     }
