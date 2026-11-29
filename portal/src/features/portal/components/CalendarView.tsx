@@ -89,13 +89,21 @@ function getAnniversaryYears(itemDueDate: string, targetYear: number): number | 
   return diff > 0 ? diff : null;
 }
 
-function isItemOnDate(item: PortalItem, dateKey: string): boolean {
+function getEffectiveRangeKeys(item: PortalItem): { startKey: string; endKey: string; isSpan: boolean } {
   const startKey = getJstDateKey(item.dueDate);
-  if (!startKey) return false;
-  const endKey = item.endDate ? getJstDateKey(item.endDate) : '';
-  if (!endKey || endKey < startKey) {
-    return startKey === dateKey;
+  if (!startKey) {
+    return { startKey: '', endKey: '', isSpan: false };
   }
+  const rawEndKey = item.endDate ? getJstDateKey(item.endDate) : '';
+  if (rawEndKey && rawEndKey > startKey) {
+    return { startKey, endKey: rawEndKey, isSpan: true };
+  }
+  return { startKey, endKey: startKey, isSpan: false };
+}
+
+function isItemOnDate(item: PortalItem, dateKey: string): boolean {
+  const { startKey, endKey } = getEffectiveRangeKeys(item);
+  if (!startKey) return false;
   return startKey <= dateKey && dateKey <= endKey;
 }
 
@@ -155,14 +163,23 @@ export function CalendarView({
   const yearlyAnniversaries = visibleItems.filter((item) => item.repeatRule === 'anniversary');
   const regularItems = visibleItems.filter((item) => item.repeatRule !== 'anniversary');
 
-  const cells: Array<{ key: string; day: number | null }> = [];
+  type DayCell = { key: string; day: number | null };
+  const allCells: DayCell[] = [];
   for (let i = 0; i < firstDayOfWeek; i += 1) {
-    cells.push({ key: `pad-start-${i}`, day: null });
+    allCells.push({ key: `pad-start-${i}`, day: null });
   }
   for (let d = 1; d <= daysInMonth; d += 1) {
     const mm = String(month + 1).padStart(2, '0');
     const dd = String(d).padStart(2, '0');
-    cells.push({ key: `${year}-${mm}-${dd}`, day: d });
+    allCells.push({ key: `${year}-${mm}-${dd}`, day: d });
+  }
+  while (allCells.length % 7 !== 0) {
+    allCells.push({ key: `pad-end-${allCells.length}`, day: null });
+  }
+
+  const weeks: DayCell[][] = [];
+  for (let i = 0; i < allCells.length; i += 7) {
+    weeks.push(allCells.slice(i, i + 7));
   }
 
   const closeAllModals = () => {
@@ -217,6 +234,12 @@ export function CalendarView({
     selectedDateKey && !currentBirthdayProfile && !selectedDetailItem
   );
 
+  const openDayModal = (dateKey: string) => {
+    setSelectedBirthdayEmail(null);
+    setSelectedDetailItemId(null);
+    setSelectedDateKey(dateKey);
+  };
+
   return (
     <>
       <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4 min-w-0 overflow-hidden">
@@ -226,7 +249,7 @@ export function CalendarView({
               {year}年 {month + 1}月
             </h2>
             <p className="text-xs text-slate-500">
-              日付をタップすると、その日の予定一覧や誕生日・記念日詳細を確認できます。
+              日付や期間バーをタップすると、その日の予定一覧や詳細を確認できます。
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -256,147 +279,301 @@ export function CalendarView({
           </div>
         </div>
 
-        <div className="grid grid-cols-7 gap-1 text-center">
-          {WEEKDAYS.map((weekday, idx) => (
-            <div
-              key={weekday}
-              className={`py-1.5 rounded-lg text-xs font-bold ${
-                idx === 0
-                  ? 'bg-rose-50 text-rose-700'
-                  : idx === 6
-                  ? 'bg-sky-50 text-sky-700'
-                  : 'bg-slate-100 text-slate-700'
-              }`}
-            >
-              {weekday}
-            </div>
-          ))}
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-sm bg-pink-600 inline-block" />
+            未完了予定
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-sm bg-emerald-200 border border-emerald-400 inline-block" />
+            完了済み
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-sm bg-purple-200 inline-block" />
+            記念日
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-sm bg-amber-200 inline-block" />
+            誕生日
+          </span>
+        </div>
 
-          {cells.map((cell) => {
-            if (cell.day === null) {
-              return (
-                <div
-                  key={cell.key}
-                  className="min-h-[84px] sm:min-h-[100px] rounded-lg bg-slate-50/50 border border-slate-100"
-                />
-              );
-            }
-
-            const cellMonthDay = cell.key.slice(5); // MM-DD
-            const isToday = cell.key === todayKey;
-
-            const birthdaysHere = Object.values(usersMap).filter((u) => {
-              if (!u.birthday || !u.displayName) {
-                return false;
-              }
-              return getJstBirthdayMonthDay(u.birthday) === cellMonthDay;
-            });
-
-            const anniversariesHere = yearlyAnniversaries.filter(
-              (item) => getJstDateKey(item.dueDate).slice(5) === cellMonthDay
-            );
-
-            const dayItems = regularItems.filter((item) => isItemOnDate(item, cell.key));
-            const totalEventsCount = anniversariesHere.length + dayItems.length;
-
-            return (
+        <div className="space-y-1">
+          <div className="grid grid-cols-7 gap-1 text-center">
+            {WEEKDAYS.map((weekday, idx) => (
               <div
-                key={cell.key}
-                role="button"
-                tabIndex={0}
-                onClick={() => {
-                  setSelectedBirthdayEmail(null);
-                  setSelectedDetailItemId(null);
-                  setSelectedDateKey(cell.key);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setSelectedBirthdayEmail(null);
-                    setSelectedDetailItemId(null);
-                    setSelectedDateKey(cell.key);
-                  }
-                }}
-                className={`min-h-[84px] sm:min-h-[100px] rounded-lg border p-1 text-left flex flex-col gap-1 overflow-hidden cursor-pointer transition ${
-                  isToday
-                    ? 'border-pink-500 bg-pink-50/50 hover:bg-pink-50'
-                    : 'border-slate-200 bg-white hover:bg-slate-50'
+                key={weekday}
+                className={`py-1.5 rounded-lg text-xs font-bold ${
+                  idx === 0
+                    ? 'bg-rose-50 text-rose-700'
+                    : idx === 6
+                    ? 'bg-sky-50 text-sky-700'
+                    : 'bg-slate-100 text-slate-700'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1 px-0.5">
-                  <span
-                    className={`text-xs font-bold ${
-                      isToday ? 'text-pink-700' : 'text-slate-700'
-                    }`}
-                  >
-                    {cell.day}
-                  </span>
-                  {totalEventsCount > 1 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-pink-100 text-pink-800 text-[10px] font-bold shrink-0">
-                      {totalEventsCount}件
-                    </span>
+                {weekday}
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-1">
+            {weeks.map((weekCells, weekIdx) => {
+              const validDatesInWeek = weekCells
+                .map((c, idx) => ({ key: c.key, idx }))
+                .filter((c) => /^\d{4}-\d{2}-\d{2}$/.test(c.key));
+
+              const weekStartKey = validDatesInWeek[0]?.key || '';
+              const weekEndKey = validDatesInWeek[validDatesInWeek.length - 1]?.key || '';
+
+              // この週に重なる複数日予定（開始日 < 終了日）を抽出
+              const weekSpanBars =
+                weekStartKey && weekEndKey
+                  ? regularItems
+                      .map((item) => {
+                        const { startKey, endKey, isSpan } = getEffectiveRangeKeys(item);
+                        if (!isSpan) return null;
+                        if (endKey < weekStartKey || startKey > weekEndKey) return null;
+
+                        const clampedStart = startKey < weekStartKey ? weekStartKey : startKey;
+                        const clampedEnd = endKey > weekEndKey ? weekEndKey : endKey;
+
+                        const startCol = validDatesInWeek.find((d) => d.key >= clampedStart)?.idx;
+                        const endCol = [...validDatesInWeek]
+                          .reverse()
+                          .find((d) => d.key <= clampedEnd)?.idx;
+
+                        if (startCol === undefined || endCol === undefined || endCol < startCol) {
+                          return null;
+                        }
+
+                        return {
+                          item,
+                          startCol,
+                          endCol,
+                          continuesLeft: startKey < weekStartKey,
+                          continuesRight: endKey > weekEndKey,
+                        };
+                      })
+                      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+                  : [];
+
+              const spanRowsHeightPx =
+                weekSpanBars.length > 0 ? weekSpanBars.length * 22 + 4 : 0;
+
+              return (
+                <div key={`week-${weekIdx}`} className="relative">
+                  {/* 7日分の背景セル・日付数字・単日予定／誕生日／記念日 */}
+                  <div className="grid grid-cols-7 gap-1">
+                    {weekCells.map((cell) => {
+                      if (cell.day === null) {
+                        return (
+                          <div
+                            key={cell.key}
+                            style={{
+                              minHeight: `${84 + spanRowsHeightPx}px`,
+                            }}
+                            className="rounded-lg bg-slate-50/50 border border-slate-100"
+                          />
+                        );
+                      }
+
+                      const cellMonthDay = cell.key.slice(5); // MM-DD
+                      const isToday = cell.key === todayKey;
+
+                      const birthdaysHere = Object.values(usersMap).filter((u) => {
+                        if (!u.birthday || !u.displayName) {
+                          return false;
+                        }
+                        return getJstBirthdayMonthDay(u.birthday) === cellMonthDay;
+                      });
+
+                      const anniversariesHere = yearlyAnniversaries.filter(
+                        (item) => getJstDateKey(item.dueDate).slice(5) === cellMonthDay
+                      );
+
+                      // 単日予定のみセル内に描画（複数日予定は上部横バーで結合表示）
+                      const singleDayItems = regularItems.filter((item) => {
+                        const { isSpan } = getEffectiveRangeKeys(item);
+                        return !isSpan && isItemOnDate(item, cell.key);
+                      });
+
+                      const allDayItemsCount = regularItems.filter((item) =>
+                        isItemOnDate(item, cell.key)
+                      ).length;
+                      const totalEventsCount = anniversariesHere.length + allDayItemsCount;
+
+                      return (
+                        <div
+                          key={cell.key}
+                          role="button"
+                          tabIndex={0}
+                          style={{
+                            minHeight: `${84 + spanRowsHeightPx}px`,
+                          }}
+                          onClick={() => openDayModal(cell.key)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openDayModal(cell.key);
+                            }
+                          }}
+                          className={`rounded-lg border p-1 text-left flex flex-col gap-1 overflow-hidden cursor-pointer transition ${
+                            isToday
+                              ? 'border-pink-500 bg-pink-50/50 hover:bg-pink-50'
+                              : 'border-slate-200 bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 px-0.5">
+                            <span
+                              className={`text-xs font-bold ${
+                                isToday ? 'text-pink-700' : 'text-slate-700'
+                              }`}
+                            >
+                              {cell.day}
+                            </span>
+                            {totalEventsCount > 1 && (
+                              <span className="px-1.5 py-0.2 rounded-full bg-pink-100 text-pink-800 text-[10px] font-bold shrink-0">
+                                {totalEventsCount}件
+                              </span>
+                            )}
+                          </div>
+
+                          {/* 複数日バー分のスペースを確保 */}
+                          {spanRowsHeightPx > 0 && (
+                            <div
+                              aria-hidden="true"
+                              style={{ height: `${spanRowsHeightPx}px` }}
+                              className="shrink-0"
+                            />
+                          )}
+
+                          {birthdaysHere.map((u) => {
+                            const age = calculateAgeJst(u.birthday);
+                            const ageLabel = age !== null ? ` (${age}歳)` : '';
+                            const displayName = resolveUserDisplayName(u.email);
+                            return (
+                              <span
+                                key={`bday-${u.email}`}
+                                className="w-full px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[11px] font-semibold truncate block"
+                                title={`${displayName}の誕生日${ageLabel}`}
+                              >
+                                🎂 {displayName}
+                                {ageLabel}
+                              </span>
+                            );
+                          })}
+
+                          {anniversariesHere.slice(0, 2).map((item) => {
+                            const years = getAnniversaryYears(item.dueDate, year);
+                            const yearsLabel = years !== null ? ` (${years}周年)` : '';
+                            return (
+                              <span
+                                key={`anniv-${item.id}`}
+                                className="w-full px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 text-[11px] font-semibold truncate block"
+                                title={`🎉 ${item.title}${yearsLabel}`}
+                              >
+                                🎉 {item.title}
+                                {yearsLabel}
+                              </span>
+                            );
+                          })}
+
+                          {singleDayItems.slice(0, 2).map((item) => {
+                            const isCompleted = item.status === 1;
+                            const formatted = formatDateTimeJst(item.dueDate);
+                            const timePrefix = item.isAllDay
+                              ? '終日 '
+                              : formatted.length >= 16
+                              ? `${formatted.slice(11, 16)} `
+                              : '';
+                            const assigneeLabel = formatItemAssignee(item);
+                            const statusPrefix = isCompleted ? '✓ ' : '';
+                            return (
+                              <span
+                                key={item.id}
+                                className={`w-full px-1.5 py-0.5 rounded text-[11px] truncate block ${
+                                  isCompleted
+                                    ? 'bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold line-through'
+                                    : 'bg-pink-600 text-white font-medium'
+                                }`}
+                                title={`${
+                                  isCompleted ? '[完了済み] ' : ''
+                                }${timePrefix}[${assigneeLabel}] ${item.title}`}
+                              >
+                                {statusPrefix}
+                                {timePrefix}
+                                {item.title}
+                              </span>
+                            );
+                          })}
+
+                          {singleDayItems.length > 2 && (
+                            <span className="px-1 text-[10px] font-semibold text-pink-700 truncate">
+                              他 {singleDayItems.length - 2}件
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* 複数日予定の横結合バーオーバーレイ */}
+                  {weekSpanBars.length > 0 && (
+                    <div
+                      aria-hidden="false"
+                      className="pointer-events-none absolute inset-x-1 top-7 z-10 flex flex-col gap-1"
+                    >
+                      {weekSpanBars.map(({ item, startCol, endCol, continuesLeft, continuesRight }) => {
+                        const isCompleted = item.status === 1;
+                        const spanCols = endCol - startCol + 1;
+                        const leftPercent = (startCol / 7) * 100;
+                        const widthPercent = (spanCols / 7) * 100;
+                        const rangeLabel = formatScheduleRangeJst(
+                          item.dueDate,
+                          item.endDate,
+                          item.isAllDay
+                        );
+
+                        return (
+                          <div
+                            key={`span-${weekIdx}-${item.id}`}
+                            style={{
+                              marginLeft: `calc(${leftPercent}% + 2px)`,
+                              width: `calc(${widthPercent}% - 4px)`,
+                            }}
+                            className="h-[18px]"
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedBirthdayEmail(null);
+                                setSelectedDetailItemId(item.id);
+                              }}
+                              title={`${item.title}（${rangeLabel}）`}
+                              className={`pointer-events-auto w-full h-full px-1.5 text-[11px] font-semibold truncate flex items-center gap-1 shadow-xs transition ${
+                                continuesLeft ? 'rounded-l-none' : 'rounded-l-md'
+                              } ${continuesRight ? 'rounded-r-none' : 'rounded-r-md'} ${
+                                isCompleted
+                                  ? 'bg-emerald-100 text-emerald-900 border border-emerald-400 line-through hover:bg-emerald-200'
+                                  : 'bg-pink-600 text-white hover:bg-pink-700'
+                              }`}
+                            >
+                              {continuesLeft && <span className="shrink-0">◀</span>}
+                              <span className="truncate">
+                                {isCompleted ? `✓ ${item.title}` : item.title}
+                              </span>
+                              {continuesRight && <span className="shrink-0">▶</span>}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
-
-                {birthdaysHere.map((u) => {
-                  const age = calculateAgeJst(u.birthday);
-                  const ageLabel = age !== null ? ` (${age}歳)` : '';
-                  const displayName = resolveUserDisplayName(u.email);
-                  return (
-                    <span
-                      key={`bday-${u.email}`}
-                      className="w-full px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[11px] font-semibold truncate block"
-                      title={`${displayName}の誕生日${ageLabel}`}
-                    >
-                      🎂 {displayName}
-                      {ageLabel}
-                    </span>
-                  );
-                })}
-
-                {anniversariesHere.slice(0, 2).map((item) => {
-                  const years = getAnniversaryYears(item.dueDate, year);
-                  const yearsLabel = years !== null ? ` (${years}周年)` : '';
-                  return (
-                    <span
-                      key={`anniv-${item.id}`}
-                      className="w-full px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 text-[11px] font-semibold truncate block"
-                      title={`🎉 ${item.title}${yearsLabel}`}
-                    >
-                      🎉 {item.title}
-                      {yearsLabel}
-                    </span>
-                  );
-                })}
-
-                {dayItems.slice(0, 2).map((item) => {
-                  const formatted = formatDateTimeJst(item.dueDate);
-                  const timePrefix = item.isAllDay
-                    ? '終日 '
-                    : formatted.length >= 16
-                    ? `${formatted.slice(11, 16)} `
-                    : '';
-                  const assigneeLabel = formatItemAssignee(item);
-                  return (
-                    <span
-                      key={item.id}
-                      className="w-full px-1.5 py-0.5 rounded bg-pink-600 text-white text-[11px] font-medium truncate block"
-                      title={`${timePrefix}[${assigneeLabel}] ${item.title}`}
-                    >
-                      {timePrefix}
-                      {item.title}
-                    </span>
-                  );
-                })}
-
-                {dayItems.length > 2 && (
-                  <span className="px-1 text-[10px] font-semibold text-pink-700 truncate">
-                    他 {dayItems.length - 2}件
-                  </span>
-                )}
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       </section>
 
@@ -507,6 +684,7 @@ export function CalendarView({
               ) : (
                 <ul className="space-y-2">
                   {selectedDayItems.map((item) => {
+                    const isCompleted = item.status === 1;
                     const rangeLabel = formatScheduleRangeJst(
                       item.dueDate,
                       item.endDate,
@@ -518,19 +696,54 @@ export function CalendarView({
                         <button
                           type="button"
                           onClick={() => setSelectedDetailItemId(item.id)}
-                          className="w-full p-3 rounded-xl border border-slate-200 bg-white hover:bg-pink-50/60 text-left flex items-center justify-between gap-3 transition"
+                          className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-3 transition ${
+                            isCompleted
+                              ? 'border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70'
+                              : 'border-slate-200 bg-white hover:bg-pink-50/60'
+                          }`}
                         >
                           <div className="min-w-0 space-y-0.5">
-                            <p className="font-semibold text-slate-900 text-sm break-words">
-                              {item.title}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p
+                                className={`font-semibold text-sm break-words ${
+                                  isCompleted
+                                    ? 'line-through text-emerald-900'
+                                    : 'text-slate-900'
+                                }`}
+                              >
+                                {item.title}
+                              </p>
+                              {isCompleted && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-emerald-200 text-emerald-900 text-[10px] font-bold shrink-0">
+                                  完了済み
+                                </span>
+                              )}
+                            </div>
                             <p className="text-xs text-slate-600">担当: {assigneeLabel}</p>
                             {rangeLabel && (
-                              <p className="text-xs text-rose-700 font-medium">{rangeLabel}</p>
+                              <p
+                                className={`text-xs font-medium ${
+                                  isCompleted ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                {rangeLabel}
+                              </p>
                             )}
-                            <p className="text-xs text-pink-700">タップして詳細・編集・削除</p>
+                            <p
+                              className={`text-xs ${
+                                isCompleted ? 'text-emerald-800' : 'text-pink-700'
+                              }`}
+                            >
+                              タップして詳細・編集・削除
+                            </p>
                           </div>
-                          <span className="text-xs font-semibold text-pink-700 shrink-0">詳細</span>
+                          <span
+                            className={`text-xs font-semibold shrink-0 ${
+                              isCompleted ? 'text-emerald-800' : 'text-pink-700'
+                            }`}
+                          >
+                            詳細
+                          </span>
                         </button>
                       </li>
                     );

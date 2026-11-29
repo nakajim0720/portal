@@ -194,6 +194,29 @@ function isSharedAssigneeValue(assignee: string | undefined): boolean {
   return !assignee || assignee === SHARED_ASSIGNEE_KEY || assignee === 'ふたり共有';
 }
 
+// 予定日時が近い順（昇順）に並べる。期日なしは後ろに回し、同条件なら作成日時順
+function compareByNearestSchedule(a: PortalItem, b: PortalItem): number {
+  const aDue = (a.dueDate || '').trim();
+  const bDue = (b.dueDate || '').trim();
+
+  if (aDue && bDue) {
+    const aKey = getJstDateKey(aDue) || aDue;
+    const bKey = getJstDateKey(bDue) || bDue;
+    if (aKey !== bKey) {
+      return aKey.localeCompare(bKey);
+    }
+    if (aDue !== bDue) {
+      return aDue.localeCompare(bDue);
+    }
+  } else if (aDue && !bDue) {
+    return -1;
+  } else if (!aDue && bDue) {
+    return 1;
+  }
+
+  return (a.createdAt || '').localeCompare(b.createdAt || '');
+}
+
 export function PortalFeatureApp({
   currentEmail,
   usersMap,
@@ -414,25 +437,29 @@ export function PortalFeatureApp({
     return item.title.toLowerCase().includes(normalizedQuery);
   };
 
-  const visibleActiveItems = items.filter((item) => {
-    if (item.status !== 0) {
-      return false;
-    }
-    if (item.displayScope === 'private' && item.createdBy && item.createdBy !== currentEmail) {
-      return false;
-    }
-    if (item.repeatRule === 'anniversary' && !normalizedQuery) {
-      return false;
-    }
-    return matchesKeyword(item);
-  });
+  const visibleActiveItems = items
+    .filter((item) => {
+      if (item.status !== 0) {
+        return false;
+      }
+      if (item.displayScope === 'private' && item.createdBy && item.createdBy !== currentEmail) {
+        return false;
+      }
+      if (item.repeatRule === 'anniversary' && !normalizedQuery) {
+        return false;
+      }
+      return matchesKeyword(item);
+    })
+    .sort(compareByNearestSchedule);
 
-  const trashItems = items.filter(
-    (item) =>
-      item.status === 2 &&
-      (item.displayScope !== 'private' || item.createdBy === currentEmail) &&
-      matchesKeyword(item)
-  );
+  const trashItems = items
+    .filter(
+      (item) =>
+        item.status === 2 &&
+        (item.displayScope !== 'private' || item.createdBy === currentEmail) &&
+        matchesKeyword(item)
+    )
+    .sort(compareByNearestSchedule);
 
   const handleEmptyTrash = async () => {
     if (!emptyTrash || trashItems.length === 0 || isEmptyingTrash) return;
@@ -694,7 +721,7 @@ export function PortalFeatureApp({
                 <div className="lg:col-span-2 relative w-full min-w-0 max-w-full h-[46px] rounded-xl border border-slate-300 bg-white flex items-center overflow-hidden focus-within:ring-2 focus-within:ring-pink-500">
                   {!endDate && (
                     <span className="pointer-events-none absolute left-3 text-base text-slate-400 truncate">
-                      {isAllDay ? '終了日（任意）' : '終了日時（デフォルトで30分後）'}
+                      {isAllDay ? '終了日（任意）' : '終了日時（30分後）'}
                     </span>
                   )}
                   <input
@@ -816,12 +843,14 @@ export function PortalFeatureApp({
             <h2 className="text-lg font-bold text-slate-900 border-b border-slate-100 pb-2.5 mb-2">
               実行済み一覧
             </h2>
-            {items.filter(
-              (item) =>
-                item.status === 1 &&
-                (item.displayScope !== 'private' || item.createdBy === currentEmail) &&
-                matchesKeyword(item)
-            ).length === 0 ? (
+            {items
+              .filter(
+                (item) =>
+                  item.status === 1 &&
+                  (item.displayScope !== 'private' || item.createdBy === currentEmail) &&
+                  matchesKeyword(item)
+              )
+              .sort(compareByNearestSchedule).length === 0 ? (
               <p className="text-sm text-slate-500 py-4">完了したアイテムはありません。</p>
             ) : (
               <ul>
@@ -832,6 +861,7 @@ export function PortalFeatureApp({
                       (item.displayScope !== 'private' || item.createdBy === currentEmail) &&
                       matchesKeyword(item)
                   )
+                  .sort(compareByNearestSchedule)
                   .map((item) => renderItemRow(item, 'completed'))}
               </ul>
             )}
