@@ -10,9 +10,11 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../../../firebase';
+import { getNowJstIso } from '../../portal/dateJst';
 import {
   DEFAULT_CARD_SETTINGS,
   type ApprovalRoute,
@@ -63,6 +65,7 @@ export function subscribeCardItems(
           purchasedMonth: data.purchasedMonth ? String(data.purchasedMonth) : null,
           createdAt: data.createdAt ?? null,
           updatedAt: data.updatedAt ?? null,
+          trashedAt: data.trashedAt ? String(data.trashedAt) : null,
         };
       });
       onData(list);
@@ -105,7 +108,6 @@ export function subscribeItemComments(
   onData: (comments: CardComment[]) => void,
   onError: (err: Error) => void
 ): Unsubscribe {
-  // 複合インデックス回避のため where のみで取得し、クライアント側で createdAt 昇順ソート
   const q = query(collection(db, COMMENTS_COL), where('itemId', '==', itemId));
   return onSnapshot(
     q,
@@ -173,6 +175,7 @@ export async function createCardItem(input: CreateCardItemInput): Promise<string
     purchasedMonth: input.purchasedMonth,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
+    trashedAt: null,
   });
   return docRef.id;
 }
@@ -267,8 +270,31 @@ export async function addCardComment(params: {
   });
 }
 
+export async function moveCardItemToTrash(itemId: string): Promise<void> {
+  await updateDoc(doc(db, ITEMS_COL, itemId), {
+    trashedAt: getNowJstIso(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function restoreCardItemFromTrash(itemId: string): Promise<void> {
+  await updateDoc(doc(db, ITEMS_COL, itemId), {
+    trashedAt: null,
+    updatedAt: serverTimestamp(),
+  });
+}
+
 export async function deleteCardItem(itemId: string): Promise<void> {
   await deleteDoc(doc(db, ITEMS_COL, itemId));
+}
+
+export async function emptyCardTrash(itemIds: string[]): Promise<void> {
+  if (itemIds.length === 0) return;
+  const batch = writeBatch(db);
+  itemIds.forEach((id) => {
+    batch.delete(doc(db, ITEMS_COL, id));
+  });
+  await batch.commit();
 }
 
 export async function saveCardSettings(params: {

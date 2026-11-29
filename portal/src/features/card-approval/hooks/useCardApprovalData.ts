@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  deleteCardItem,
   subscribeCardItems,
   subscribeCardSettings,
 } from '../services/cardRepository';
@@ -8,6 +9,8 @@ import {
   type CardItem,
   type CardSettings,
 } from '../types';
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function useCardApprovalData(currentUid: string, onUnauthorized?: () => void) {
   const [items, setItems] = useState<CardItem[]>([]);
@@ -59,21 +62,51 @@ export function useCardApprovalData(currentUid: string, onUnauthorized?: () => v
     };
   }, [onUnauthorized]);
 
-  const myApprovalCount = useMemo(
-    () =>
-      items.filter(
-        (item) => item.status === 'pending' && item.proposerUid !== currentUid
-      ).length,
-    [items, currentUid]
-  );
+  // ゴミ箱から7日経過したアイテムを自動削除
+  useEffect(() => {
+    if (items.length === 0) return;
+    const nowMs = Date.now();
+    items.forEach((item) => {
+      if (item.trashedAt) {
+        const trashedMs = new Date(item.trashedAt).getTime();
+        if (!Number.isNaN(trashedMs) && nowMs - trashedMs > SEVEN_DAYS_MS) {
+          deleteCardItem(item.id).catch((err) => {
+            console.error('Auto delete expired trash card item failed:', err);
+          });
+        }
+      }
+    });
+  }, [items]);
 
-  const approvedReadyCount = useMemo(
-    () => items.filter((item) => item.status === 'approved').length,
+  const activeItems = useMemo(
+    () => items.filter((item) => !item.trashedAt),
     [items]
   );
 
+  const trashItems = useMemo(
+    () =>
+      items
+        .filter((item) => Boolean(item.trashedAt))
+        .sort((a, b) => (b.trashedAt || '').localeCompare(a.trashedAt || '')),
+    [items]
+  );
+
+  const myApprovalCount = useMemo(
+    () =>
+      activeItems.filter(
+        (item) => item.status === 'pending' && item.proposerUid !== currentUid
+      ).length,
+    [activeItems, currentUid]
+  );
+
+  const approvedReadyCount = useMemo(
+    () => activeItems.filter((item) => item.status === 'approved').length,
+    [activeItems]
+  );
+
   return {
-    items,
+    items: activeItems,
+    trashItems,
     settings,
     isLoading,
     error,

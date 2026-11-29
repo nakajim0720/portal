@@ -26,6 +26,7 @@ export interface PriceRecord {
   isSale: boolean;
   memo: string;
   createdAt: number;
+  trashedAt?: string | null;
 }
 
 export interface ShoppingItem {
@@ -61,6 +62,7 @@ export const calculateUnitPrice = (
 };
 
 export const exportToCSV = (records: PriceRecord[], stores: Store[]) => {
+  const activeRecords = records.filter((r) => !r.trashedAt);
   const storeMap = new Map(stores.map((s) => [s.id, s]));
 
   const headers = [
@@ -88,7 +90,7 @@ export const exportToCSV = (records: PriceRecord[], stores: Store[]) => {
     return str;
   };
 
-  const rows = records.map((r) => {
+  const rows = activeRecords.map((r) => {
     const store = storeMap.get(r.storeId);
     return [
       r.recordedDate,

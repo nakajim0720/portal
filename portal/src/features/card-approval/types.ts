@@ -66,7 +66,7 @@ export type CardCommentType =
   | 'reject'
   | 'system';
 
-export type NavTab = 'list' | 'approved' | 'dashboard' | 'settings';
+export type NavTab = 'list' | 'approved' | 'dashboard' | 'settings' | 'trash';
 
 export interface CardItem {
   id: string;
@@ -90,6 +90,7 @@ export interface CardItem {
   purchasedMonth: string | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
+  trashedAt?: string | null;
 }
 
 export interface CardComment {

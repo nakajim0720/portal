@@ -11,6 +11,7 @@ import {
   getDocs,
   query,
   orderBy,
+  writeBatch,
   type FirestoreError,
 } from 'firebase/firestore';
 import {
@@ -24,6 +25,7 @@ import {
   CreditCard,
   Coins,
   Trash2,
+  RotateCcw,
   Edit3,
   Check,
   Download,
@@ -49,7 +51,7 @@ import {
 } from './types';
 import { BarcodeScanner } from './components/BarcodeScanner';
 
-type TabType = 'compare' | 'register' | 'list' | 'stores';
+type TabType = 'compare' | 'register' | 'list' | 'stores' | 'trash';
 
 interface SyncedShoppingItem {
   id: string;
@@ -75,6 +77,7 @@ interface KaimonoCompareAppProps {
 
 const MIGRATION_DONE_KEY = 'kaimono_migrated_to_price_prefix_v1';
 const SHOPPING_PORTAL_MIGRATION_KEY = 'kaimono_shopping_migrated_to_portal_v1';
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 const normalizeCode = (raw: string): string => raw.trim().toUpperCase();
 
@@ -106,6 +109,7 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
   const [selectedStoreDetail, setSelectedStoreDetail] = useState<Store | null>(null);
   const [selectedProductKey, setSelectedProductKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isEmptyingTrash, setIsEmptyingTrash] = useState<boolean>(false);
 
   const [stores, setStores] = useState<Store[]>([]);
   const [records, setRecords] = useState<PriceRecord[]>([]);
@@ -173,7 +177,7 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
     }
   }, []);
 
-  // 旧コレクション移行（エラー時は強制ログアウトせずスキップ）
+  // 旧コレクション移行
   useEffect(() => {
     let cancelled = false;
 
@@ -369,6 +373,35 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
     };
   }, [onUnauthorized, user.email]);
 
+  // ゴミ箱から7日経過した価格記録を自動削除
+  useEffect(() => {
+    if (records.length === 0) return;
+    const nowMs = Date.now();
+    records.forEach((rec) => {
+      if (rec.trashedAt) {
+        const trashedMs = new Date(rec.trashedAt).getTime();
+        if (!Number.isNaN(trashedMs) && nowMs - trashedMs > SEVEN_DAYS_MS) {
+          deleteDoc(doc(db, 'price_records', rec.id)).catch((err) => {
+            console.error('Auto delete expired trash record failed:', err);
+          });
+        }
+      }
+    });
+  }, [records]);
+
+  const activeRecords = useMemo(
+    () => records.filter((r) => !r.trashedAt),
+    [records]
+  );
+
+  const trashedRecords = useMemo(
+    () =>
+      records
+        .filter((r) => Boolean(r.trashedAt))
+        .sort((a, b) => (b.trashedAt || '').localeCompare(a.trashedAt || '')),
+    [records]
+  );
+
   const handleCopyText = async (text: string, key: string) => {
     if (!text) return;
     try {
@@ -400,11 +433,11 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
 
   const existingProductNames = useMemo(() => {
     const set = new Set<string>();
-    records.forEach((r) => {
+    activeRecords.forEach((r) => {
       if (r.productName) set.add(r.productName);
     });
     return Array.from(set);
-  }, [records]);
+  }, [activeRecords]);
 
   const resetRegisterForm = (keepStore = false) => {
     setEditingRecordId(null);
@@ -424,7 +457,7 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
     const normalized = normalizeCode(rawCode);
     setJanCode(normalized);
     if (normalized.length >= 6) {
-      const matched = records.find(
+      const matched = activeRecords.find(
         (r) => r.janCode && normalizeCode(r.janCode) === normalized
       );
       if (matched) {
@@ -478,6 +511,7 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
         isSale,
         memo: memo.trim(),
         createdAt: Date.now(),
+        trashedAt: null,
       };
 
       if (editingRecordId) {
@@ -514,9 +548,38 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
     setActiveTab('register');
   };
 
-  const handleDeleteRecord = async (id: string) => {
-    if (!window.confirm('この価格記録を削除しますか？')) return;
+  const handleMoveRecordToTrash = async (id: string) => {
+    await updateDoc(doc(db, 'price_records', id), {
+      trashedAt: getNowJstIso(),
+    });
+  };
+
+  const handleRestoreRecord = async (id: string) => {
+    await updateDoc(doc(db, 'price_records', id), {
+      trashedAt: null,
+    });
+  };
+
+  const handleDeleteRecordPermanently = async (id: string) => {
+    if (!window.confirm('この価格記録を完全に削除しますか？')) return;
     await deleteDoc(doc(db, 'price_records', id));
+  };
+
+  const handleEmptyTrash = async () => {
+    if (trashedRecords.length === 0 || isEmptyingTrash) return;
+    if (!window.confirm(`ゴミ箱の${trashedRecords.length}件をすべて完全に削除しますか？`)) {
+      return;
+    }
+    setIsEmptyingTrash(true);
+    try {
+      const batch = writeBatch(db);
+      trashedRecords.forEach((rec) => {
+        batch.delete(doc(db, 'price_records', rec.id));
+      });
+      await batch.commit();
+    } finally {
+      setIsEmptyingTrash(false);
+    }
   };
 
   const groupedProducts = useMemo(() => {
@@ -534,7 +597,7 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
       }
     >();
 
-    const sorted = [...records].sort((a, b) => {
+    const sorted = [...activeRecords].sort((a, b) => {
       if (b.recordedDate !== a.recordedDate) {
         return b.recordedDate.localeCompare(a.recordedDate);
       }
@@ -587,7 +650,7 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
         item.productName.toLowerCase().includes(q) ||
         item.janCode.toLowerCase().includes(q)
     );
-  }, [records, searchQuery]);
+  }, [activeRecords, searchQuery]);
 
   const addShoppingItem = async (name: string, jan = '', itemMemo = '') => {
     const trimmedName = name.trim();
@@ -676,7 +739,7 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => exportToCSV(records, stores)}
+            onClick={() => exportToCSV(activeRecords, stores)}
             className="flex items-center gap-1.5 text-base font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-xl transition-colors shrink-0"
           >
             <Download className="w-4 h-4" />
@@ -1013,9 +1076,9 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => handleDeleteRecord(r.id)}
+                                      onClick={() => handleMoveRecordToTrash(r.id)}
                                       className="p-1.5 text-slate-300 hover:text-rose-400"
-                                      aria-label="削除"
+                                      aria-label="ゴミ箱へ移動"
                                     >
                                       <Trash2 className="w-4 h-4" />
                                     </button>
@@ -1540,6 +1603,76 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
             </div>
           </div>
         )}
+
+        {activeTab === 'trash' && (
+          <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+              <div>
+                <h2 className="font-bold text-base text-slate-900">
+                  ゴミ箱（{trashedRecords.length}件）
+                </h2>
+                <p className="text-xs text-slate-500">
+                  ゴミ箱に入れた価格記録は7日経過すると自動で削除されます。
+                </p>
+              </div>
+              {trashedRecords.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isEmptyingTrash}
+                  onClick={handleEmptyTrash}
+                  className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold shrink-0"
+                >
+                  {isEmptyingTrash ? '削除中...' : '空にする'}
+                </button>
+              )}
+            </div>
+
+            {trashedRecords.length === 0 ? (
+              <p className="py-8 text-center text-base text-slate-400">
+                ゴミ箱は空です
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {trashedRecords.map((rec) => {
+                  const store = storeMap.get(rec.storeId);
+                  return (
+                    <div
+                      key={rec.id}
+                      className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="font-bold text-base text-slate-800 break-words">
+                          {rec.productName}
+                        </p>
+                        <p className="text-sm text-slate-600">
+                          {store?.name || '不明な店舗'} • {rec.priceTaxIncluded.toLocaleString()}円（{rec.quantity}
+                          {rec.unit}） • 記録: {rec.recordedDate}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreRecord(rec.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>復元</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRecordPermanently(rec.id)}
+                          className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold"
+                        >
+                          完全削除
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </main>
 
       {selectedStoreDetail && (
@@ -1605,11 +1738,11 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
       )}
 
       <nav className="fixed bottom-0 inset-x-0 z-40 bg-white border-t border-slate-200 pb-[env(safe-area-inset-bottom)]">
-        <div className="max-w-2xl mx-auto grid grid-cols-4 min-h-16">
+        <div className="max-w-2xl mx-auto grid grid-cols-5 min-h-16">
           <button
             type="button"
             onClick={() => setActiveTab('compare')}
-            className={`flex flex-col items-center justify-center gap-1 py-2 text-base font-bold ${
+            className={`flex flex-col items-center justify-center gap-1 py-2 text-xs font-bold ${
               activeTab === 'compare' ? 'text-emerald-600' : 'text-slate-500'
             }`}
           >
@@ -1620,7 +1753,7 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('register')}
-            className={`flex flex-col items-center justify-center gap-1 py-2 text-base font-bold ${
+            className={`flex flex-col items-center justify-center gap-1 py-2 text-xs font-bold ${
               activeTab === 'register' ? 'text-emerald-600' : 'text-slate-500'
             }`}
           >
@@ -1631,14 +1764,14 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('list')}
-            className={`relative flex flex-col items-center justify-center gap-1 py-2 text-base font-bold ${
+            className={`relative flex flex-col items-center justify-center gap-1 py-2 text-xs font-bold ${
               activeTab === 'list' ? 'text-emerald-600' : 'text-slate-500'
             }`}
           >
             <ShoppingCart className="w-5 h-5" />
             <span>リスト</span>
             {uncompletedListCount > 0 && (
-              <span className="absolute top-1 right-3 bg-rose-500 text-white text-base font-bold px-2 rounded-full leading-tight">
+              <span className="absolute top-1 right-2 bg-rose-500 text-white text-[10px] font-bold px-1.5 rounded-full leading-tight">
                 {uncompletedListCount}
               </span>
             )}
@@ -1647,12 +1780,28 @@ export const KaimonoCompareApp: React.FC<KaimonoCompareAppProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('stores')}
-            className={`flex flex-col items-center justify-center gap-1 py-2 text-base font-bold ${
+            className={`flex flex-col items-center justify-center gap-1 py-2 text-xs font-bold ${
               activeTab === 'stores' ? 'text-emerald-600' : 'text-slate-500'
             }`}
           >
             <StoreIcon className="w-5 h-5" />
             <span>店舗</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('trash')}
+            className={`relative flex flex-col items-center justify-center gap-1 py-2 text-xs font-bold ${
+              activeTab === 'trash' ? 'text-emerald-600' : 'text-slate-500'
+            }`}
+          >
+            <Trash2 className="w-5 h-5" />
+            <span>ゴミ箱</span>
+            {trashedRecords.length > 0 && (
+              <span className="absolute top-1 right-2 bg-slate-600 text-white text-[10px] font-bold px-1.5 rounded-full leading-tight">
+                {trashedRecords.length}
+              </span>
+            )}
           </button>
         </div>
       </nav>
