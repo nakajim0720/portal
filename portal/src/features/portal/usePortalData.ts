@@ -36,42 +36,55 @@ function normalizeRepeatRule(raw: unknown): PortalRepeatRule {
   return 'none';
 }
 
-function calculateNextDueDate(currentDueDate: string, rule: PortalRepeatRule): string {
-  if (rule === 'none' || rule === 'anniversary') return '';
+function shiftDateOrDatetime(
+  rawDate: string,
+  rule: PortalRepeatRule,
+  isAllDay: boolean
+): string {
+  if (!rawDate || rule === 'none' || rule === 'anniversary') return '';
 
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(rawDate.trim());
   let year: number;
   let month: number;
   let day: number;
-  let timeSuffix = '';
+  let hasTime = false;
+  let hour = 0;
+  let minute = 0;
 
-  const match = /^(\d{4})-(\d{2})-(\d{2})(T\d{2}:\d{2})?/.exec(currentDueDate.trim());
   if (match) {
     year = Number(match[1]);
     month = Number(match[2]) - 1;
     day = Number(match[3]);
-    timeSuffix = match[4] || '';
+    if (!isAllDay && match[4] && match[5]) {
+      hasTime = true;
+      hour = Number(match[4]);
+      minute = Number(match[5]);
+    }
   } else {
-    const todayKey = getTodayJstDateKey();
-    const [y, m, d] = todayKey.split('-').map(Number);
+    const [y, m, d] = getTodayJstDateKey().split('-').map(Number);
     year = y;
     month = m - 1;
     day = d;
-    timeSuffix = '';
   }
 
-  const baseDate = new Date(year, month, day);
+  const dt = new Date(year, month, day, hour, minute);
   if (rule === 'weekly') {
-    baseDate.setDate(baseDate.getDate() + 7);
+    dt.setDate(dt.getDate() + 7);
   } else if (rule === 'monthly') {
-    baseDate.setMonth(baseDate.getMonth() + 1);
+    dt.setMonth(dt.getMonth() + 1);
   } else if (rule === 'yearly') {
-    baseDate.setFullYear(baseDate.getFullYear() + 1);
+    dt.setFullYear(dt.getFullYear() + 1);
   }
 
-  const nextY = baseDate.getFullYear();
-  const nextM = String(baseDate.getMonth() + 1).padStart(2, '0');
-  const nextD = String(baseDate.getDate()).padStart(2, '0');
-  return `${nextY}-${nextM}-${nextD}${timeSuffix}`;
+  const ny = dt.getFullYear();
+  const nm = String(dt.getMonth() + 1).padStart(2, '0');
+  const nd = String(dt.getDate()).padStart(2, '0');
+  if (isAllDay || !hasTime) {
+    return `${ny}-${nm}-${nd}`;
+  }
+  const nh = String(dt.getHours()).padStart(2, '0');
+  const nmin = String(dt.getMinutes()).padStart(2, '0');
+  return `${ny}-${nm}-${nd}T${nh}:${nmin}`;
 }
 
 export function usePortalData(userEmail: string | null | undefined) {
@@ -176,6 +189,8 @@ export function usePortalData(userEmail: string | null | undefined) {
             assignee: raw.assignee || 'ふたり共有',
             displayScope: raw.displayScope === 'private' ? 'private' : 'shared',
             dueDate: raw.dueDate || '',
+            endDate: raw.endDate || '',
+            isAllDay: Boolean(raw.isAllDay),
             repeatRule: normalizeRepeatRule(raw.repeatRule),
             status: (raw.status === 1 || raw.status === 2 ? raw.status : 0) as PortalItemStatus,
             createdBy: raw.createdBy || '',
@@ -241,6 +256,8 @@ export function usePortalData(userEmail: string | null | undefined) {
     async (params: {
       title: string;
       dueDate: string;
+      endDate?: string;
+      isAllDay?: boolean;
       category: PortalCategory;
       assignee: string;
       repeatRule?: PortalRepeatRule;
@@ -255,6 +272,8 @@ export function usePortalData(userEmail: string | null | undefined) {
         assignee: params.assignee,
         displayScope,
         dueDate: params.dueDate,
+        endDate: params.endDate || '',
+        isAllDay: Boolean(params.isAllDay),
         repeatRule: normalizeRepeatRule(params.repeatRule),
         status: 0,
         createdBy: userEmail,
@@ -271,6 +290,8 @@ export function usePortalData(userEmail: string | null | undefined) {
       params: {
         title: string;
         dueDate: string;
+        endDate?: string;
+        isAllDay?: boolean;
         category: PortalCategory;
         assignee: string;
         repeatRule?: PortalRepeatRule;
@@ -283,6 +304,8 @@ export function usePortalData(userEmail: string | null | undefined) {
       await updateDoc(doc(db, ITEMS_COLLECTION, itemId), {
         title: params.title.trim(),
         dueDate: params.dueDate,
+        endDate: params.endDate || '',
+        isAllDay: Boolean(params.isAllDay),
         category: params.category,
         assignee: params.assignee,
         displayScope,
@@ -313,13 +336,21 @@ export function usePortalData(userEmail: string | null | undefined) {
           targetItem.repeatRule === 'monthly' ||
           targetItem.repeatRule === 'yearly')
       ) {
-        const nextDueDate = calculateNextDueDate(targetItem.dueDate, targetItem.repeatRule);
+        const isAllDay = Boolean(targetItem.isAllDay);
+        const nextDueDate = targetItem.dueDate
+          ? shiftDateOrDatetime(targetItem.dueDate, targetItem.repeatRule, isAllDay)
+          : '';
+        const nextEndDate = targetItem.endDate
+          ? shiftDateOrDatetime(targetItem.endDate, targetItem.repeatRule, isAllDay)
+          : '';
         await addDoc(collection(db, ITEMS_COLLECTION), {
           title: targetItem.title,
           category: targetItem.category,
           assignee: targetItem.assignee,
           displayScope: targetItem.displayScope,
           dueDate: nextDueDate,
+          endDate: nextEndDate,
+          isAllDay,
           repeatRule: targetItem.repeatRule,
           status: 0,
           createdBy: userEmail || targetItem.createdBy,

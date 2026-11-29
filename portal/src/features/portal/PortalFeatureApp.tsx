@@ -21,7 +21,14 @@ import type {
   PortalTabId,
   PortalUserProfile,
 } from './types';
-import { formatDateTimeJst, getTodayJstDateKey, getJstDateKey } from './dateJst';
+import {
+  addMinutesToDatetimeLocal,
+  formatScheduleRangeJst,
+  getJstDateKey,
+  getTodayJstDateKey,
+  toDateInputValue,
+  toDatetimeLocalValue,
+} from './dateJst';
 import { TaskDetailModal } from './components/TaskDetailModal';
 import { CalendarView } from './components/CalendarView';
 import { sendLineNotification } from '../../shared/utils/lineNotify';
@@ -29,6 +36,8 @@ import { sendLineNotification } from '../../shared/utils/lineNotify';
 interface PendingAddDraft {
   title: string;
   dueDate: string;
+  endDate: string;
+  isAllDay: boolean;
   category: PortalCategory;
   assignee: string;
   repeatRule: PortalRepeatRule;
@@ -43,6 +52,8 @@ interface PortalFeatureAppProps {
   addItem: (params: {
     title: string;
     dueDate: string;
+    endDate?: string;
+    isAllDay?: boolean;
     category: PortalCategory;
     assignee: string;
     repeatRule?: PortalRepeatRule;
@@ -52,6 +63,8 @@ interface PortalFeatureAppProps {
     params: {
       title: string;
       dueDate: string;
+      endDate?: string;
+      isAllDay?: boolean;
       category: PortalCategory;
       assignee: string;
       repeatRule?: PortalRepeatRule;
@@ -202,14 +215,16 @@ export function PortalFeatureApp({
 
   // 新規追加フォーム状態
   const [title, setTitle] = useState<string>('');
+  const [isAllDay, setIsAllDay] = useState<boolean>(false);
   const [dueDate, setDueDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
+  const [isEndManual, setIsEndManual] = useState<boolean>(false);
   const [category, setCategory] = useState<PortalCategory>('shared');
   const [assignee, setAssignee] = useState<string>(SHARED_ASSIGNEE_KEY);
   const [repeatRule, setRepeatRule] = useState<PortalRepeatRule>('none');
   const [pendingDraft, setPendingDraft] = useState<PendingAddDraft | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // URLクエリパラメータからの初期値セット（?title=...&dueDate=...&category=...）
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const qTitle = params.get('title') || params.get('name');
@@ -226,6 +241,36 @@ export function PortalFeatureApp({
       setCategory(qCategory);
     }
   }, []);
+
+  const handleToggleAllDay = (checked: boolean) => {
+    setIsAllDay(checked);
+    if (checked) {
+      setDueDate(toDateInputValue(dueDate));
+      setEndDate(toDateInputValue(endDate));
+    } else {
+      const nextStart = toDatetimeLocalValue(dueDate);
+      setDueDate(nextStart);
+      if (nextStart) {
+        const nextEnd =
+          toDatetimeLocalValue(endDate) || addMinutesToDatetimeLocal(nextStart, 30);
+        setEndDate(nextEnd);
+      } else {
+        setEndDate('');
+      }
+    }
+  };
+
+  const handleStartDateChange = (nextStart: string) => {
+    setDueDate(nextStart);
+    if (!isAllDay && nextStart && (!endDate || !isEndManual)) {
+      setEndDate(addMinutesToDatetimeLocal(nextStart, 30));
+    }
+  };
+
+  const handleEndDateChange = (nextEnd: string) => {
+    setEndDate(nextEnd);
+    setIsEndManual(Boolean(nextEnd));
+  };
 
   const selectedDetailItem = selectedDetailItemId
     ? items.find((i) => i.id === selectedDetailItemId) ?? null
@@ -286,13 +331,15 @@ export function PortalFeatureApp({
       return;
     }
     if (repeatRule === 'anniversary' && !dueDate) {
-      setFormError('記念日は予定日時（日付）を設定してください。');
+      setFormError('記念日は開始日を設定してください。');
       return;
     }
     setFormError('');
     setPendingDraft({
       title: trimmed,
       dueDate,
+      endDate: dueDate ? endDate : '',
+      isAllDay,
       category,
       assignee,
       repeatRule,
@@ -309,23 +356,30 @@ export function PortalFeatureApp({
       await addItem({
         title: draft.title,
         dueDate: draft.dueDate,
+        endDate: draft.endDate,
+        isAllDay: draft.isAllDay,
         category: draft.category,
         assignee: draft.assignee,
         repeatRule: draft.repeatRule,
       });
 
-      const dueText = draft.dueDate ? `\n予定日時: ${formatDateTimeJst(draft.dueDate)}` : '';
+      const scheduleText = draft.dueDate
+        ? `\n日時: ${formatScheduleRangeJst(draft.dueDate, draft.endDate, draft.isAllDay)}`
+        : '';
       void sendLineNotification({
         trigger: 'portalItemAdded',
         appName: 'ふたりのポータル',
         senderName: currentSenderName,
         title: `新規追加（${getCategoryLabel(draft.category)}）`,
-        body: `${draft.title}\n担当: ${formatAssigneeLabel(draft.assignee, currentEmail)}${dueText}`,
+        body: `${draft.title}\n担当: ${formatAssigneeLabel(draft.assignee, currentEmail)}${scheduleText}`,
         url: 'https://nakajim0720.github.io/portal/#/portal',
       });
 
       setTitle('');
       setDueDate('');
+      setEndDate('');
+      setIsEndManual(false);
+      setIsAllDay(false);
       setRepeatRule('none');
       setPendingDraft(null);
     } catch (err) {
@@ -455,7 +509,7 @@ export function PortalFeatureApp({
             )}
             {item.dueDate && (
               <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-semibold">
-                {formatDateTimeJst(item.dueDate)}
+                {formatScheduleRangeJst(item.dueDate, item.endDate, item.isAllDay)}
               </span>
             )}
             <span>作成: {creatorName}</span>
@@ -534,7 +588,6 @@ export function PortalFeatureApp({
 
   return (
     <div className="flex-1 flex flex-col min-w-0">
-      {/* PC・タブレット向けポータル内タブ */}
       <div className="hidden md:block bg-white border-b border-slate-200">
         <nav className="max-w-5xl mx-auto px-4 py-2 flex gap-1 overflow-x-auto">
           {NAV_TABS.map((tab) => {
@@ -558,7 +611,6 @@ export function PortalFeatureApp({
         </nav>
       </div>
 
-      {/* メインエリア */}
       <main className="flex-1 max-w-5xl w-full min-w-0 mx-auto px-4 py-5 pb-24 md:pb-8 space-y-5 overflow-x-hidden">
         {formError && (
           <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-sm text-red-700 font-medium break-words">
@@ -566,7 +618,6 @@ export function PortalFeatureApp({
           </div>
         )}
 
-        {/* カレンダー以外のタブでキーワード検索バーを表示 */}
         {activeTab !== 'calendar' && (
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -592,12 +643,23 @@ export function PortalFeatureApp({
 
         {activeTab === 'home' && (
           <div className="space-y-5 min-w-0">
-            {/* 新規アイテム追加カード */}
             <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3 min-w-0 overflow-hidden">
-              <h2 className="text-base font-bold text-slate-900">新規アイテムを追加</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900">新規アイテムを追加</h2>
+                <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={isAllDay}
+                    onChange={(e) => handleToggleAllDay(e.target.checked)}
+                    className="w-4 h-4 rounded accent-pink-600"
+                  />
+                  <span>終日（複数日指定可）</span>
+                </label>
+              </div>
+
               <form
                 onSubmit={handleOpenConfirm}
-                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 min-w-0"
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 min-w-0"
               >
                 <input
                   type="text"
@@ -605,38 +667,62 @@ export function PortalFeatureApp({
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="予定・家事・メモ・URLを入力"
                   required
-                  className="lg:col-span-2 block box-border w-full min-w-0 max-w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-base focus:outline-none focus:ring-2 focus:ring-pink-500"
+                  className="lg:col-span-4 block box-border w-full min-w-0 max-w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-base focus:outline-none focus:ring-2 focus:ring-pink-500"
                 />
-                <div className="relative w-full min-w-0 max-w-full h-[46px] rounded-xl border border-slate-300 bg-white flex items-center overflow-hidden focus-within:ring-2 focus-within:ring-pink-500">
+
+                <div className="lg:col-span-2 relative w-full min-w-0 max-w-full h-[46px] rounded-xl border border-slate-300 bg-white flex items-center overflow-hidden focus-within:ring-2 focus-within:ring-pink-500">
                   {!dueDate && (
-                    <span className="pointer-events-none absolute left-3 text-base text-slate-400">
-                      {repeatRule === 'anniversary' ? '記念日の日付（必須）' : '予定日時（任意）'}
+                    <span className="pointer-events-none absolute left-3 text-base text-slate-400 truncate">
+                      {repeatRule === 'anniversary'
+                        ? '開始日（必須）'
+                        : isAllDay
+                        ? '開始日（任意）'
+                        : '開始日時（任意）'}
                     </span>
                   )}
                   <input
-                    type="datetime-local"
+                    type={isAllDay ? 'date' : 'datetime-local'}
                     value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                    aria-label="予定日時"
+                    onChange={(e) => handleStartDateChange(e.target.value)}
+                    aria-label="開始日時"
                     className={`appearance-none block box-border w-full min-w-0 max-w-full h-full px-3 bg-transparent border-0 text-base text-left focus:outline-none ${
                       dueDate ? 'text-slate-900' : 'text-transparent'
                     }`}
                   />
                 </div>
+
+                <div className="lg:col-span-2 relative w-full min-w-0 max-w-full h-[46px] rounded-xl border border-slate-300 bg-white flex items-center overflow-hidden focus-within:ring-2 focus-within:ring-pink-500">
+                  {!endDate && (
+                    <span className="pointer-events-none absolute left-3 text-base text-slate-400 truncate">
+                      {isAllDay ? '終了日（任意）' : '終了日時（デフォルトで30分後）'}
+                    </span>
+                  )}
+                  <input
+                    type={isAllDay ? 'date' : 'datetime-local'}
+                    value={endDate}
+                    onChange={(e) => handleEndDateChange(e.target.value)}
+                    aria-label="終了日時"
+                    className={`appearance-none block box-border w-full min-w-0 max-w-full h-full px-3 bg-transparent border-0 text-base text-left focus:outline-none ${
+                      endDate ? 'text-slate-900' : 'text-transparent'
+                    }`}
+                  />
+                </div>
+
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value as PortalCategory)}
-                  className="block box-border w-full min-w-0 max-w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-base focus:outline-none focus:ring-2 focus:ring-pink-500"
+                  className="lg:col-span-1 block box-border w-full min-w-0 max-w-full px-2.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-base focus:outline-none focus:ring-2 focus:ring-pink-500"
                 >
                   <option value="shopping">お買い物</option>
                   <option value="dateideas">デート</option>
-                  <option value="shared">共有・家事など</option>
+                  <option value="shared">共有・家事</option>
                 </select>
+
                 <select
                   value={repeatRule}
                   onChange={(e) => setRepeatRule(e.target.value as PortalRepeatRule)}
                   aria-label="繰り返し・記念日"
-                  className="block box-border w-full min-w-0 max-w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-base focus:outline-none focus:ring-2 focus:ring-pink-500"
+                  className="lg:col-span-1 block box-border w-full min-w-0 max-w-full px-2.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-base focus:outline-none focus:ring-2 focus:ring-pink-500"
                 >
                   <option value="none">繰り返しなし</option>
                   <option value="weekly">毎週</option>
@@ -644,7 +730,8 @@ export function PortalFeatureApp({
                   <option value="yearly">毎年（予定）</option>
                   <option value="anniversary">記念日（カレンダーのみ）</option>
                 </select>
-                <div className="flex flex-col sm:flex-row gap-2 min-w-0 lg:col-span-1">
+
+                <div className="lg:col-span-2 flex flex-col sm:flex-row gap-2 min-w-0">
                   <select
                     value={assignee}
                     onChange={(e) => setAssignee(e.target.value)}
@@ -669,7 +756,6 @@ export function PortalFeatureApp({
               </form>
             </section>
 
-            {/* 今日のタスク・今度の予定 */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 min-w-0">
               <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm min-w-0 overflow-hidden">
                 <h2 className="text-base font-bold text-slate-900 border-b border-slate-100 pb-2.5 mb-2">
@@ -779,7 +865,6 @@ export function PortalFeatureApp({
         )}
       </main>
 
-      {/* スマホ片手操作向け下部固定ナビゲーション */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 pb-[env(safe-area-inset-bottom)]">
         <div className="grid grid-cols-7 px-1 py-1">
           {NAV_TABS.map((tab) => {
@@ -801,7 +886,6 @@ export function PortalFeatureApp({
         </div>
       </nav>
 
-      {/* 入力内容の確認モーダル */}
       {pendingDraft && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full min-w-0 overflow-hidden p-5 shadow-xl space-y-4 my-auto">
@@ -828,7 +912,13 @@ export function PortalFeatureApp({
               <div className="flex justify-between gap-3">
                 <dt className="text-slate-500 shrink-0">予定日時</dt>
                 <dd className="font-medium text-rose-700 text-right">
-                  {pendingDraft.dueDate ? formatDateTimeJst(pendingDraft.dueDate) : '未設定'}
+                  {pendingDraft.dueDate
+                    ? formatScheduleRangeJst(
+                        pendingDraft.dueDate,
+                        pendingDraft.endDate,
+                        pendingDraft.isAllDay
+                      )
+                    : '未設定'}
                 </dd>
               </div>
               <div className="flex justify-between gap-3">

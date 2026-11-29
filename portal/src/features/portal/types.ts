@@ -26,6 +26,8 @@ export interface PortalItem {
   assignee: string; // 'shared' | 'ふたり共有' | 'private' | 相手メールアドレス
   displayScope: PortalDisplayScope;
   dueDate: string;
+  endDate?: string;
+  isAllDay?: boolean;
   repeatRule?: PortalRepeatRule;
   status: PortalItemStatus;
   createdBy: string;

@@ -3,7 +3,7 @@ import { Calendar, Download, RefreshCw, X } from 'lucide-react';
 import type { PortalUserProfile } from '../types';
 import { compressImageToBase64 } from '../imageUtils';
 
-const APP_VERSION = 'v1.0.4';
+const APP_VERSION = 'v1.0.5';
 
 interface ProfileModalProps {
   isOpen: boolean;

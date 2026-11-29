@@ -6,7 +6,13 @@ import type {
   PortalRepeatRule,
   PortalUserProfile,
 } from '../types';
-import { formatDateTimeJst } from '../dateJst';
+import {
+  addMinutesToDatetimeLocal,
+  formatDateTimeJst,
+  formatScheduleRangeJst,
+  toDateInputValue,
+  toDatetimeLocalValue,
+} from '../dateJst';
 import { sendLineNotification } from '../../../shared/utils/lineNotify';
 
 interface TaskDetailModalProps {
@@ -18,6 +24,8 @@ interface TaskDetailModalProps {
     params: {
       title: string;
       dueDate: string;
+      endDate?: string;
+      isAllDay?: boolean;
       category: PortalCategory;
       assignee: string;
       repeatRule?: PortalRepeatRule;
@@ -130,7 +138,10 @@ export function TaskDetailModal({
 }: TaskDetailModalProps) {
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [title, setTitle] = useState<string>('');
+  const [isAllDay, setIsAllDay] = useState<boolean>(false);
   const [dueDate, setDueDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
+  const [isEndManual, setIsEndManual] = useState<boolean>(false);
   const [category, setCategory] = useState<PortalCategory>('shared');
   const [assignee, setAssignee] = useState<string>(SHARED_ASSIGNEE_KEY);
   const [repeatRule, setRepeatRule] = useState<PortalRepeatRule>('none');
@@ -138,19 +149,32 @@ export function TaskDetailModal({
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
+  const syncFromItem = (target: PortalItem) => {
+    const allDay = Boolean(target.isAllDay);
+    setTitle(target.title);
+    setIsAllDay(allDay);
+    if (allDay) {
+      setDueDate(toDateInputValue(target.dueDate || ''));
+      setEndDate(toDateInputValue(target.endDate || ''));
+    } else {
+      setDueDate(toDatetimeLocalValue(target.dueDate || ''));
+      setEndDate(toDatetimeLocalValue(target.endDate || ''));
+    }
+    setIsEndManual(Boolean(target.endDate));
+    setCategory(target.category);
+    setAssignee(normalizeAssigneeForSelect(target.assignee, target.createdBy, currentEmail));
+    setRepeatRule(target.repeatRule || 'none');
+    setNotifyLine(false);
+    setErrorMsg('');
+  };
+
   useEffect(() => {
     if (!item) {
       setIsEditing(false);
       return;
     }
     setIsEditing(false);
-    setTitle(item.title);
-    setDueDate(item.dueDate || '');
-    setCategory(item.category);
-    setAssignee(normalizeAssigneeForSelect(item.assignee, item.createdBy, currentEmail));
-    setRepeatRule(item.repeatRule || 'none');
-    setNotifyLine(false);
-    setErrorMsg('');
+    syncFromItem(item);
   }, [item?.id, currentEmail]);
 
   if (!item) {
@@ -183,14 +207,38 @@ export function TaskDetailModal({
     }));
   })();
 
+  const handleToggleAllDay = (checked: boolean) => {
+    setIsAllDay(checked);
+    if (checked) {
+      setDueDate(toDateInputValue(dueDate));
+      setEndDate(toDateInputValue(endDate));
+    } else {
+      const nextStart = toDatetimeLocalValue(dueDate);
+      setDueDate(nextStart);
+      if (nextStart) {
+        const nextEnd =
+          toDatetimeLocalValue(endDate) || addMinutesToDatetimeLocal(nextStart, 30);
+        setEndDate(nextEnd);
+      } else {
+        setEndDate('');
+      }
+    }
+  };
+
+  const handleStartDateChange = (nextStart: string) => {
+    setDueDate(nextStart);
+    if (!isAllDay && nextStart && (!endDate || !isEndManual)) {
+      setEndDate(addMinutesToDatetimeLocal(nextStart, 30));
+    }
+  };
+
+  const handleEndDateChange = (nextEnd: string) => {
+    setEndDate(nextEnd);
+    setIsEndManual(Boolean(nextEnd));
+  };
+
   const handleStartEdit = () => {
-    setTitle(item.title);
-    setDueDate(item.dueDate || '');
-    setCategory(item.category);
-    setAssignee(normalizeAssigneeForSelect(item.assignee, item.createdBy, currentEmail));
-    setRepeatRule(item.repeatRule || 'none');
-    setNotifyLine(false);
-    setErrorMsg('');
+    syncFromItem(item);
     setIsEditing(true);
   };
 
@@ -202,7 +250,7 @@ export function TaskDetailModal({
       return;
     }
     if (repeatRule === 'anniversary' && !dueDate) {
-      setErrorMsg('記念日は予定日時（日付）を設定してください。');
+      setErrorMsg('記念日は開始日を設定してください。');
       return;
     }
 
@@ -212,20 +260,24 @@ export function TaskDetailModal({
       await onUpdateItem(item.id, {
         title: trimmedTitle,
         dueDate,
+        endDate: dueDate ? endDate : '',
+        isAllDay,
         category,
         assignee,
         repeatRule,
       });
 
       if (notifyLine) {
-        const dueText = dueDate ? `\n予定日時: ${formatDateTimeJst(dueDate)}` : '\n予定日時: 未設定';
+        const scheduleText = dueDate
+          ? `\n日時: ${formatScheduleRangeJst(dueDate, endDate, isAllDay)}`
+          : '\n日時: 未設定';
         const assigneeText = formatAssigneeLabel(assignee, item.createdBy, usersMap, currentEmail);
         void sendLineNotification({
           trigger: 'required',
           appName: 'ふたりのポータル',
           senderName,
           title: `予定を更新（${getCategoryLabel(category)}）`,
-          body: `${trimmedTitle}\n担当: ${assigneeText}${dueText}`,
+          body: `${trimmedTitle}\n担当: ${assigneeText}${scheduleText}`,
           url: 'https://nakajim0720.github.io/portal/#/portal',
         });
       }
@@ -301,22 +353,68 @@ export function TaskDetailModal({
               />
             </div>
 
+            <label className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+              <span className="text-sm font-bold text-slate-800">終日（時刻指定なし・複数日可）</span>
+              <input
+                type="checkbox"
+                checked={isAllDay}
+                onChange={(e) => handleToggleAllDay(e.target.checked)}
+                className="w-5 h-5 rounded accent-pink-600"
+              />
+            </label>
+
             <div className="space-y-1">
               <label className="block text-sm font-bold text-slate-700">
-                予定日時 {repeatRule === 'anniversary' && <span className="text-rose-600">*</span>}
+                開始{isAllDay ? '日' : '日時'}{' '}
+                {repeatRule === 'anniversary' && <span className="text-rose-600">*</span>}
               </label>
               <div className="relative w-full min-w-0 max-w-full h-[46px] rounded-xl border border-slate-300 bg-white flex items-center overflow-hidden focus-within:ring-2 focus-within:ring-pink-500">
                 {!dueDate && (
                   <span className="pointer-events-none absolute left-3 text-base text-slate-400">
-                    予定日時（任意）
+                    {isAllDay ? '開始日を選択' : '開始日時を選択'}
                   </span>
                 )}
                 <input
-                  type="datetime-local"
+                  type={isAllDay ? 'date' : 'datetime-local'}
                   value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
+                  onChange={(e) => handleStartDateChange(e.target.value)}
                   className={`appearance-none block box-border w-full min-w-0 max-w-full h-full px-3 bg-transparent border-0 text-base text-left focus:outline-none ${
                     dueDate ? 'text-slate-900' : 'text-transparent'
+                  }`}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-sm font-bold text-slate-700">
+                  終了{isAllDay ? '日（複数日なら指定）' : '日時（任意・デフォルト30分後）'}
+                </label>
+                {endDate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEndDate('');
+                      setIsEndManual(false);
+                    }}
+                    className="text-xs text-slate-500 underline"
+                  >
+                    クリア
+                  </button>
+                )}
+              </div>
+              <div className="relative w-full min-w-0 max-w-full h-[46px] rounded-xl border border-slate-300 bg-white flex items-center overflow-hidden focus-within:ring-2 focus-within:ring-pink-500">
+                {!endDate && (
+                  <span className="pointer-events-none absolute left-3 text-base text-slate-400">
+                    {isAllDay ? '終了日（任意）' : '終了日時（任意）'}
+                  </span>
+                )}
+                <input
+                  type={isAllDay ? 'date' : 'datetime-local'}
+                  value={endDate}
+                  onChange={(e) => handleEndDateChange(e.target.value)}
+                  className={`appearance-none block box-border w-full min-w-0 max-w-full h-full px-3 bg-transparent border-0 text-base text-left focus:outline-none ${
+                    endDate ? 'text-slate-900' : 'text-transparent'
                   }`}
                 />
               </div>
@@ -417,7 +515,9 @@ export function TaskDetailModal({
               <div className="flex justify-between gap-2">
                 <dt className="text-slate-500">予定日時</dt>
                 <dd className="font-medium text-rose-700 text-right">
-                  {item.dueDate ? formatDateTimeJst(item.dueDate) : '未設定'}
+                  {item.dueDate
+                    ? formatScheduleRangeJst(item.dueDate, item.endDate, item.isAllDay)
+                    : '未設定'}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">

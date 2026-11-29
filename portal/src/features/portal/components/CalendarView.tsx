@@ -8,6 +8,7 @@ import type {
 } from '../types';
 import {
   formatDateTimeJst,
+  formatScheduleRangeJst,
   getJstBirthdayMonthDay,
   getJstDateKey,
   getTodayJstDateKey,
@@ -23,6 +24,8 @@ interface CalendarViewProps {
     params: {
       title: string;
       dueDate: string;
+      endDate?: string;
+      isAllDay?: boolean;
       category: PortalCategory;
       assignee: string;
       repeatRule?: PortalRepeatRule;
@@ -86,6 +89,16 @@ function getAnniversaryYears(itemDueDate: string, targetYear: number): number | 
   return diff > 0 ? diff : null;
 }
 
+function isItemOnDate(item: PortalItem, dateKey: string): boolean {
+  const startKey = getJstDateKey(item.dueDate);
+  if (!startKey) return false;
+  const endKey = item.endDate ? getJstDateKey(item.endDate) : '';
+  if (!endKey || endKey < startKey) {
+    return startKey === dateKey;
+  }
+  return startKey <= dateKey && dateKey <= endKey;
+}
+
 function getFallbackNameFromEmail(email: string): string {
   const local = email.split('@')[0]?.trim();
   return local || 'メンバー';
@@ -139,9 +152,7 @@ export function CalendarView({
     return true;
   });
 
-  // 記念日アイテム（毎年カレンダーに表示）
   const yearlyAnniversaries = visibleItems.filter((item) => item.repeatRule === 'anniversary');
-  // 通常の予定アイテム（毎週・毎月・毎年の予定も含む）
   const regularItems = visibleItems.filter((item) => item.repeatRule !== 'anniversary');
 
   const cells: Array<{ key: string; day: number | null }> = [];
@@ -193,7 +204,7 @@ export function CalendarView({
     : [];
 
   const selectedDayItems = selectedDateKey
-    ? regularItems.filter((item) => getJstDateKey(item.dueDate) === selectedDateKey)
+    ? regularItems.filter((item) => isItemOnDate(item, selectedDateKey))
     : [];
 
   const selectedDayLabel = (() => {
@@ -285,7 +296,7 @@ export function CalendarView({
               (item) => getJstDateKey(item.dueDate).slice(5) === cellMonthDay
             );
 
-            const dayItems = regularItems.filter((item) => getJstDateKey(item.dueDate) === cell.key);
+            const dayItems = regularItems.filter((item) => isItemOnDate(item, cell.key));
             const totalEventsCount = anniversariesHere.length + dayItems.length;
 
             return (
@@ -360,15 +371,19 @@ export function CalendarView({
 
                 {dayItems.slice(0, 2).map((item) => {
                   const formatted = formatDateTimeJst(item.dueDate);
-                  const timePart = formatted.length >= 16 ? `${formatted.slice(11, 16)} ` : '';
+                  const timePrefix = item.isAllDay
+                    ? '終日 '
+                    : formatted.length >= 16
+                    ? `${formatted.slice(11, 16)} `
+                    : '';
                   const assigneeLabel = formatItemAssignee(item);
                   return (
                     <span
                       key={item.id}
                       className="w-full px-1.5 py-0.5 rounded bg-pink-600 text-white text-[11px] font-medium truncate block"
-                      title={`${timePart}[${assigneeLabel}] ${item.title}`}
+                      title={`${timePrefix}[${assigneeLabel}] ${item.title}`}
                     >
-                      {timePart}
+                      {timePrefix}
                       {item.title}
                     </span>
                   );
@@ -385,7 +400,6 @@ export function CalendarView({
         </div>
       </section>
 
-      {/* 日付選択時の予定・誕生日・記念日一覧モーダル */}
       {isDayListOpen && selectedDateKey && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full min-w-0 overflow-hidden p-5 shadow-xl space-y-4 my-auto">
@@ -493,8 +507,11 @@ export function CalendarView({
               ) : (
                 <ul className="space-y-2">
                   {selectedDayItems.map((item) => {
-                    const formatted = formatDateTimeJst(item.dueDate);
-                    const timePart = formatted.length >= 16 ? formatted.slice(11, 16) : '';
+                    const rangeLabel = formatScheduleRangeJst(
+                      item.dueDate,
+                      item.endDate,
+                      item.isAllDay
+                    );
                     const assigneeLabel = formatItemAssignee(item);
                     return (
                       <li key={item.id}>
@@ -508,8 +525,8 @@ export function CalendarView({
                               {item.title}
                             </p>
                             <p className="text-xs text-slate-600">担当: {assigneeLabel}</p>
-                            {timePart && (
-                              <p className="text-xs text-rose-700 font-medium">{timePart}</p>
+                            {rangeLabel && (
+                              <p className="text-xs text-rose-700 font-medium">{rangeLabel}</p>
                             )}
                             <p className="text-xs text-pink-700">タップして詳細・編集・削除</p>
                           </div>
@@ -535,7 +552,6 @@ export function CalendarView({
         </div>
       )}
 
-      {/* 予定詳細・編集・削除モーダル */}
       <TaskDetailModal
         item={selectedDetailItem}
         usersMap={usersMap}
@@ -547,7 +563,6 @@ export function CalendarView({
         backButtonLabel="その日の一覧に戻る"
       />
 
-      {/* 誕生日詳細モーダル */}
       {currentBirthdayProfile && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full min-w-0 overflow-hidden p-5 shadow-xl space-y-4 my-auto">
